@@ -1,5 +1,5 @@
 ################################################################################
-# ARM C (PROTOTYPE): PARAMETRIC + REPEATED MEASURES (patient random effect + AR(1))
+# ARM C (IMPROVED PROTOTYPE, NOT REALLY): PARAMETRIC + REPEATED MEASURES (patient random effect + AR(1))
 #
 # Design: Arm C is Arm A with one change. Patients, lab types, units, flags and
 # reference ranges are taken unchanged from Arm A's synthetic output; only the lab
@@ -45,14 +45,18 @@ get_arg_or_env <- function(i, env_name, default = NA_character_) {
   Sys.getenv(env_name, unset = default)
 }
 
-SOURCE_EVENT_FILE <- get_arg_or_env(1, "SOURCE_EVENT_FILE", "04_baseline_deidentified_release.csv")
-ARM_A_DIR         <- get_arg_or_env(2, "ARM_A_DIR", "synthetic_arm_A_outputs")
-OUTPUT_DIR        <- get_arg_or_env(3, "OUTPUT_DIR", "synthetic_arm_C_outputs")
+SOURCE_EVENT_FILE <- get_arg_or_env(1, "SOURCE_EVENT_FILE", "/srv/project/runs/inputs/deid/04_baseline_deidentified_release.csv")
+ARM_A_DIR         <- get_arg_or_env(2, "ARM_A_DIR", "/srv/project/runs/inputs/armA_skeleton")
+#OUTPUT_DIR        <- get_arg_or_env(3, "OUTPUT_DIR", "/srv/project/runs/arm_C0/20261114_baseline_hah2k")
+OUTPUT_DIR        <- get_arg_or_env(3, "OUTPUT_DIR", "/srv/project/runs/arm_C0/20261115_improved_hah2k")
+
 SEED       <- as.integer(Sys.getenv("SEED", unset = "20260507"))
 MIN_GROUPS <- as.integer(Sys.getenv("MIN_GROUPS", unset = "11"))  # also the small-cell rule for per-item tables
 ICC_MAX    <- 0.999
 PHI_MAX    <- as.numeric(Sys.getenv("PHI_MAX", unset = "0.99"))  # ponytail: clamp; near 1, s2 = var_diff / (2 (1 - phi)) explodes
-SERIAL_FILE <- get_arg_or_env(4, "SERIAL_FILE", "/srv/project/runs/armC_diagnostic/serial_by_item.csv")
+# Experimental regularization strength for AR(1) estimates
+PHI_SHRINK_LAMBDA <- 100
+SERIAL_FILE <- get_arg_or_env(4, "SERIAL_FILE", "/srv/project/runs/arm_C0/serial_diagnostic/serial_by_item.csv")
 
 A_PATIENT_FILE <- file.path(ARM_A_DIR, "synthetic_A_parametric_patients.csv")
 A_EVENT_FILE   <- file.path(ARM_A_DIR, "synthetic_A_parametric_labevents.csv")
@@ -164,18 +168,48 @@ if (file.exists(SERIAL_FILE)) {
   pooled_phi <- clamp(sum(serial$phi * serial$n_pairs) / sum(serial$n_pairs), 0, PHI_MAX)
   message("Using serial estimates from ", SERIAL_FILE)
 } else {
-  serial <- tibble::tibble(itemid = character(), phi = numeric(), var_diff = numeric())
+  #serial <- tibble::tibble(itemid = character(), phi = numeric(), var_diff = numeric())
+  serial <- tibble::tibble(itemid = character(), phi = numeric(), var_diff = numeric(), n_pairs = numeric())
   pooled_phi <- 0
   message("No serial file; generating random intercept only (phi = 0)")
 }
 if (!is.finite(pooled_phi)) pooled_phi <- 0
+
+# Preserve the original AR(1) estimate and ICC calculation.
+# Apply sample-size-aware shrinkage only to the AR(1)
+# parameter used during synthetic generation.
 params <- params %>%
-  left_join(serial %>% select(itemid, phi_item = phi, var_diff), by = "itemid") %>%
+  left_join(
+    serial %>%
+      select(itemid, phi_item = phi, var_diff, n_pairs),
+    by = "itemid"
+  ) %>%
   mutate(
-    phi = coalesce(phi_item, pooled_phi),
-    icc_used = ifelse(is.finite(phi_item),
-                      clamp(1 - var_diff / (2 * (1 - phi_item)) / sd^2, 0, ICC_MAX),
-                      icc_anova)
+    # Original ICC calculation (unchanged from baseline)
+    icc_used = ifelse(
+      is.finite(phi_item),
+      clamp(
+        1 - var_diff / (2 * (1 - phi_item)) / sd^2,
+        0,
+        ICC_MAX
+      ),
+      icc_anova
+    ),
+
+    # Weight based on the number of observation pairs
+    phi_weight = ifelse(
+      is.finite(n_pairs) & n_pairs > 0,
+      n_pairs / (n_pairs + PHI_SHRINK_LAMBDA),
+      0
+    ),
+
+    # Regularized AR(1) parameter
+    phi = clamp(
+      phi_weight * coalesce(phi_item, pooled_phi) +
+        (1 - phi_weight) * pooled_phi,
+      0,
+      PHI_MAX
+    )
   )
 
 # ---------------------------- SYNTHESIZE ------------------------------------- #

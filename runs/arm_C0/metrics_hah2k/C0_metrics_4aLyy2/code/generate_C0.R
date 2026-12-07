@@ -45,14 +45,18 @@ get_arg_or_env <- function(i, env_name, default = NA_character_) {
   Sys.getenv(env_name, unset = default)
 }
 
-SOURCE_EVENT_FILE <- get_arg_or_env(1, "SOURCE_EVENT_FILE", "04_baseline_deidentified_release.csv")
-ARM_A_DIR         <- get_arg_or_env(2, "ARM_A_DIR", "synthetic_arm_A_outputs")
-OUTPUT_DIR        <- get_arg_or_env(3, "OUTPUT_DIR", "synthetic_arm_C_outputs")
+#SOURCE_EVENT_FILE <- get_arg_or_env(1, "SOURCE_EVENT_FILE", "04_baseline_deidentified_release.csv")
+#ARM_A_DIR         <- get_arg_or_env(2, "ARM_A_DIR", "synthetic_arm_A_outputs")
+#OUTPUT_DIR        <- get_arg_or_env(3, "OUTPUT_DIR", "synthetic_arm_C_outputs")
+SOURCE_EVENT_FILE <- get_arg_or_env(1, "SOURCE_EVENT_FILE", "/srv/project/runs/inputs/deid/04_baseline_deidentified_release.csv")
+ARM_A_DIR         <- get_arg_or_env(2, "ARM_A_DIR", "/srv/project/runs/inputs/armA_skeleton")
+OUTPUT_DIR        <- get_arg_or_env(3, "OUTPUT_DIR", "/srv/project/runs/arm_C0/20261114_baseline_hah2k")
+
 SEED       <- as.integer(Sys.getenv("SEED", unset = "20260507"))
 MIN_GROUPS <- as.integer(Sys.getenv("MIN_GROUPS", unset = "11"))  # also the small-cell rule for per-item tables
 ICC_MAX    <- 0.999
 PHI_MAX    <- as.numeric(Sys.getenv("PHI_MAX", unset = "0.99"))  # ponytail: clamp; near 1, s2 = var_diff / (2 (1 - phi)) explodes
-SERIAL_FILE <- get_arg_or_env(4, "SERIAL_FILE", "/srv/project/runs/armC_diagnostic/serial_by_item.csv")
+SERIAL_FILE <- get_arg_or_env(4, "SERIAL_FILE", "/srv/project/runs/arm_C0/serial_diagnostic/serial_by_item.csv")
 
 A_PATIENT_FILE <- file.path(ARM_A_DIR, "synthetic_A_parametric_patients.csv")
 A_EVENT_FILE   <- file.path(ARM_A_DIR, "synthetic_A_parametric_labevents.csv")
