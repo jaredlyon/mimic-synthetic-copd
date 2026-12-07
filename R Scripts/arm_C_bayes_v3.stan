@@ -1,4 +1,11 @@
 // Arm C: hierarchical Bayesian model for lab values with within-patient dependence.
+//
+// v3 (fixed length scale for sparsely measured lab types): same model as arm_C_bayes.stan, except that
+//   the OU length scale ell_k is FIXED (passed as data) for the lab types listed in fix_idx and sampled as before
+//   for the rest. Lab types measured mostly months apart see essentially one time lag, which cannot identify ell;
+//   in full_v2 their chains split between ell ~ hours and ell ~ 1e4-1e5 hours. The R driver fixes ell for those
+//   lab types at a moment estimate from the observed carryover at their typical gap.
+//   With K_fix = 0 this is identical to arm_C_bayes.stan.
 // Fitted on standardized values z = (valuenum - mu_k) / sd_k per lab type k (a linear map, so the model
 // stays a Gaussian on the raw scale, like Arm A; see the R driver's header).
 //
@@ -70,6 +77,10 @@ data {
   int<lower=1> grainsize;
   real<lower=0> ell_a;
   real<lower=0> ell_b;
+  int<lower=0, upper=K> K_fix;                     // lab types with a fixed length scale
+  array[K_fix] int<lower=1, upper=K> fix_idx;
+  vector<lower=0>[K_fix] ell_fix_val;              // fixed length scales (hours)
+  array[K - K_fix] int<lower=1, upper=K> free_idx; // lab types whose length scale is sampled
 }
 transformed data {
   array[N] int idx_a;
@@ -99,13 +110,16 @@ parameters {
   real mu_ln;
   real<lower=0> tau_ln;
   vector[K] ln_raw;
-  vector<lower=0>[K] ell;
+  vector<lower=0>[K - K_fix] ell_free;
 }
 transformed parameters {
   matrix[P, K] beta = rep_matrix(beta_mu, K) + diag_pre_multiply(beta_tau, beta_raw);
   vector[K] sd_e = exp(mu_le + tau_le * le_raw);
   vector[K] sd_r = exp(mu_lr + tau_lr * lr_raw);
   vector[K] sd_n = exp(mu_ln + tau_ln * ln_raw);
+  vector[K] ell;
+  ell[free_idx] = ell_free;
+  ell[fix_idx] = ell_fix_val;
 }
 model {
   vector[C * I] a_vec = to_vector(diag_pre_multiply(sd_a, L_a) * a_raw);
@@ -131,5 +145,5 @@ model {
   mu_ln ~ normal(-1, 1);
   tau_ln ~ normal(0, 1);
   ln_raw ~ std_normal();
-  ell ~ inv_gamma(ell_a, ell_b);
+  ell_free ~ inv_gamma(ell_a, ell_b);
 }

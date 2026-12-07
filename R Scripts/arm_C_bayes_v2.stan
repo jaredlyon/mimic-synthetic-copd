@@ -1,4 +1,13 @@
 // Arm C: hierarchical Bayesian model for lab values with within-patient dependence.
+//
+// v2 (OU reparameterization): same model as arm_C_bayes.stan, different sampling geometry.
+//   For an exponential/OU kernel only kappa_k = sd_r_k^2 / ell_k is well identified from a path (Zhang 2004);
+//   (sd_r_k, ell_k) lie on a ridge. v2 samples log_kappa_k and log_ell_k directly and derives
+//   sd_r_k = sqrt(kappa_k * ell_k). Priors are unchanged: log sd_r_k ~ N(mu_lr, tau_lr) (now centered;
+//   K lab types are data-rich, so centering should be fine) and ell_k ~ inv_gamma(ell_a, ell_b).
+//   Jacobian: (log_kappa, log_ell) -> (log sd_r, log_ell) has constant determinant 1/2 (dropped);
+//   the inverse-gamma density on ell needs + log_ell because the parameter is log_ell.
+//   Data block is identical, so the R driver needs no changes (point STAN_FILE at this file).
 // Fitted on standardized values z = (valuenum - mu_k) / sd_k per lab type k (a linear map, so the model
 // stays a Gaussian on the raw scale, like Arm A; see the R driver's header).
 //
@@ -95,16 +104,17 @@ parameters {
   vector[S] e_raw;
   real mu_lr;
   real<lower=0> tau_lr;
-  vector[K] lr_raw;
+  vector[K] log_kappa;                  // log(sd_r^2 / ell): the well-identified OU combination
   real mu_ln;
   real<lower=0> tau_ln;
   vector[K] ln_raw;
-  vector<lower=0>[K] ell;
+  vector[K] log_ell;
 }
 transformed parameters {
   matrix[P, K] beta = rep_matrix(beta_mu, K) + diag_pre_multiply(beta_tau, beta_raw);
   vector[K] sd_e = exp(mu_le + tau_le * le_raw);
-  vector[K] sd_r = exp(mu_lr + tau_lr * lr_raw);
+  vector[K] ell = exp(log_ell);
+  vector[K] sd_r = exp(0.5 * (log_kappa + log_ell));
   vector[K] sd_n = exp(mu_ln + tau_ln * ln_raw);
 }
 model {
@@ -127,9 +137,11 @@ model {
   e_raw ~ std_normal();
   mu_lr ~ normal(-0.5, 1);
   tau_lr ~ normal(0, 1);
-  lr_raw ~ std_normal();
+  // Same prior as v1 (log sd_r ~ N(mu_lr, tau_lr)), stated on the derived log sd_r; Jacobian is constant.
+  target += normal_lpdf(0.5 * (log_kappa + log_ell) | mu_lr, tau_lr);
   mu_ln ~ normal(-1, 1);
   tau_ln ~ normal(0, 1);
   ln_raw ~ std_normal();
-  ell ~ inv_gamma(ell_a, ell_b);
+  // Same inverse-gamma prior on ell as v1, plus the log-Jacobian because the sampled parameter is log_ell.
+  target += inv_gamma_lpdf(ell | ell_a, ell_b) + sum(log_ell);
 }

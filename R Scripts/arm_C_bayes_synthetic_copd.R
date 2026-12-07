@@ -77,6 +77,18 @@ STAN_FILE <- Sys.getenv("STAN_FILE", file.path(self_dir, "arm_C_bayes.stan"))
 A_PAT <- file.path(ARM_A_DIR, "synthetic_A_parametric_patients.csv")
 A_EV  <- file.path(ARM_A_DIR, "synthetic_A_parametric_labevents.csv")
 for (f in c(EVENT_FILE, PATIENT_FILE, A_PAT, A_EV, STAN_FILE)) if (!file.exists(f)) stop("Input not found: ", f)
+# v2 model (arm_C_bayes_v2.stan) samples log_kappa = log(sd_r^2/ell) and log_ell instead of lr_raw and ell.
+OU_REPARAM <- any(grepl("log_kappa", readLines(STAN_FILE, warn = FALSE), fixed = TRUE))
+# v3 model (arm_C_bayes_v3.stan) fixes ell for sparsely measured lab types and samples ell_free for the rest.
+ELL_FIX_MODEL <- any(grepl("ell_fix_val", readLines(STAN_FILE, warn = FALSE), fixed = TRUE))
+if (OU_REPARAM && ELL_FIX_MODEL) stop("A Stan file can't be both the v2 (log_kappa) and v3 (fixed ell) variant")
+ITEM_IDS <- trimws(strsplit(Sys.getenv("ITEM_IDS", ""), ",")[[1]])   # optional: fit only these lab types (test runs)
+ITEM_IDS <- ITEM_IDS[nzchar(ITEM_IDS)]
+# v3 only. Lab types get a fixed ell if listed in FIX_ELL_ITEMS, or if their share of short-component gaps
+# (from the two-component gap mixture) is below FIX_ELL_SHORT_SHARE. Set FIX_ELL_SHORT_SHARE=0 to use the list only.
+FIX_ELL_ITEMS <- trimws(strsplit(Sys.getenv("FIX_ELL_ITEMS", ""), ",")[[1]])
+FIX_ELL_ITEMS <- FIX_ELL_ITEMS[nzchar(FIX_ELL_ITEMS)]
+FIX_ELL_SHORT_SHARE <- as.numeric(Sys.getenv("FIX_ELL_SHORT_SHARE", "0.3"))
 
 suppressPackageStartupMessages({ library(dplyr); library(readr); library(rstan) })
 rstan_options(auto_write = TRUE, threads_per_chain = THREADS_PER_CHAIN)
@@ -113,6 +125,7 @@ items <- ev %>% group_by(itemid) %>%
             category = names(which.max(table(category))), .groups = "drop") %>%
   filter(n_patients >= MIN_PATIENTS, is.finite(sd), sd > 0) %>%
   { if (TOP_ITEMS > 0) slice_max(., n_rows, n = TOP_ITEMS, with_ties = FALSE) else . } %>%
+  { if (length(ITEM_IDS) > 0) filter(., itemid %in% ITEM_IDS) else . } %>%
   mutate(k = row_number(), c = as.integer(factor(category)))
 cats <- levels(factor(items$category))
 
@@ -127,6 +140,16 @@ d <- ev %>% inner_join(items %>% select(itemid, k, mu, sd), by = "itemid") %>%
 d$prev_same <- c(FALSE, d$s[-1] == d$s[-nrow(d)])
 d$dt <- c(NA, diff(d$t)); d$dt[!d$prev_same] <- NA
 d$dt <- pmax(d$dt, MIN_GAP_HOURS)
+
+# Diagnostic (aggregates per lab type only): how long series last, to compare with the fitted length scale ell.
+# If ell is much longer than a lab type's series span, the OU residual is ~constant within a series and is
+# hard to tell apart from the per-series patient effect e.
+span_by_item <- d %>% group_by(k, s) %>% summarise(span_h = max(t) - min(t), n = n(), .groups = "drop") %>%
+  group_by(k) %>% summarise(n_series = n(), share_single_value = mean(n == 1),
+                            median_span_h = median(span_h[n > 1]), p90_span_h = quantile(span_h[n > 1], .9, names = FALSE),
+                            .groups = "drop") %>%
+  left_join(items %>% select(k, itemid), by = "k")
+write_csv(span_by_item, file.path(OUTPUT_DIR, "series_span_by_item.csv"))
 
 # Synthetic gap model per lab type: two-component log-normal mixture fitted to the real gaps (EM on log hours).
 # Real gaps mix hours apart (within a stay) and weeks apart (between stays); one log-normal put its median between
@@ -176,10 +199,10 @@ mom <- d %>% group_by(s) %>% mutate(dv = z - lag(z), dvp = lag(dv)) %>% ungroup(
   right_join(tibble::tibble(k = seq_len(nrow(items))), by = "k") %>% arrange(k) %>%
   mutate(phi = coalesce(phi, 0.5), gap = coalesce(gap, 24), v = coalesce(v, 1),
          s2 = clamp(coalesce(vd / (2 * (1 - phi)), 0.5 * v), 0.05 * v, 0.95 * v),
-         sd_r = sqrt(s2), sd_e = sqrt(clamp(0.5 * (v - s2), 0.01, 1)), ell = clamp(-gap / log(phi), 1, 1000))
+         sd_r = sqrt(s2), sd_e = sqrt(clamp(0.5 * (v - s2), 0.01, 1)), ell = pmax(-gap / log(phi), 1))
 std <- function(x) { m <- mean(log(x)); t <- max(sd(log(x)), 0.1); list(m = m, t = t, raw = (log(x) - m) / t) }
 ie <- std(mom$sd_e); ir <- std(mom$sd_r)
-init_fun <- function() list(
+init_v1 <- function() list(
   alpha = rnorm(nrow(items), 0, 0.05), beta_mu = rep(0, ncol(X)), beta_tau = rep(0.1, ncol(X)),
   beta_raw = matrix(0, ncol(X), nrow(items)), sd_a = rep(0.4, length(cats)), L_a = diag(length(cats)),
   a_raw = matrix(0, length(cats), nrow(pt)), e_raw = rep(0, max(d$s)),
@@ -187,11 +210,44 @@ init_fun <- function() list(
   mu_lr = ir$m, tau_lr = ir$t, lr_raw = ir$raw + rnorm(nrow(items), 0, 0.05),
   mu_ln = ie$m, tau_ln = ie$t, ln_raw = ie$raw + rnorm(nrow(items), 0, 0.05),
   ell = clamp(mom$ell, ELL_LO * 2, ELL_HI / 2))
+# v2: same moment-based starting point, expressed in the v2 parameters (same sd_r and ell as v1 would start at).
+init_fun <- if (!OU_REPARAM) init_v1 else function() {
+  init <- init_v1()
+  init$log_ell <- log(init$ell)
+  init$log_kappa <- 2 * (ir$m + ir$t * init$lr_raw) - init$log_ell
+  init$lr_raw <- NULL
+  init$ell <- NULL
+  init
+}
+
+# v3: fixed length scale for sparsely measured lab types (see arm_C_bayes_v3.stan).
+if (ELL_FIX_MODEL) {
+  w_short <- ifelse(items$gm1 <= items$gm2, items$gw, 1 - items$gw)   # share of gaps in the short component
+  fix <- items$itemid %in% FIX_ELL_ITEMS | w_short < FIX_ELL_SHORT_SHARE
+  fix[is.na(fix)] <- FALSE
+  stan_data$K_fix       <- sum(fix)
+  stan_data$fix_idx     <- as.array(as.integer(which(fix)))
+  stan_data$ell_fix_val <- as.array(mom$ell[fix])
+  stan_data$free_idx    <- as.array(as.integer(which(!fix)))
+  # Lab-type-level aggregates only: which lab types were fixed, at what length scale, and why.
+  write_csv(tibble::tibble(itemid = items$itemid, k = items$k, share_short_gaps = w_short, median_gap_h = mom$gap,
+                           carryover_phi = mom$phi, ell_fixed = fix, ell_value = ifelse(fix, mom$ell, NA_real_)),
+            file.path(OUTPUT_DIR, "ell_fixed_by_item.csv"))
+  message("Length scale fixed for ", sum(fix), " of ", length(fix), " lab types")
+  init_v3_base <- init_fun
+  init_fun <- function() {
+    init <- init_v3_base()
+    init$ell_free <- as.array(init$ell[!fix])
+    init$ell <- NULL
+    init
+  }
+}
 
 # ---------------------------- FIT -------------------------------------------- #
 
 HYPER <- c("alpha", "beta", "beta_mu", "beta_tau", "sd_a", "L_a", "sd_e", "sd_r", "sd_n", "ell",
            "mu_le", "tau_le", "mu_lr", "tau_lr", "mu_ln", "tau_ln")
+if (OU_REPARAM) HYPER <- c(HYPER, "log_kappa")   # report mixing of the well-identified OU combination too
 if (REUSE_FIT) {
   saved <- readRDS(file.path(OUTPUT_DIR, "fit_params.rds"))
   if (!identical(as.character(saved$items$itemid), as.character(items$itemid))) stop("REUSE_FIT: lab types differ from the saved fit")
@@ -210,6 +266,9 @@ fit_minutes <- as.numeric(Sys.time() - t0, units = "mins")
 draws <- rstan::extract(fit, pars = HYPER)
 
 sm <- summary(fit, pars = HYPER)$summary
+# Constants (fixed ell in v3, fixed entries of the Cholesky factor L_a) have no meaningful R-hat or ESS;
+# rstan reports NA or a tiny ESS for them, which would fail the convergence check below on its own.
+sm <- sm[is.finite(sm[, "sd"]) & sm[, "sd"] > 0, , drop = FALSE]
 sp <- get_sampler_params(fit, inc_warmup = FALSE)
 diag <- tibble::tibble(fit_minutes = fit_minutes, max_rhat = max(sm[, "Rhat"], na.rm = TRUE),
                        min_n_eff = min(sm[, "n_eff"], na.rm = TRUE),
