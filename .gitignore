@@ -1,0 +1,16 @@
+# Data and outputs never belong in this repository (PhysioNet DUA).
+Data/
+runs/inputs/
+*.csv
+*.csv.gz
+*.rds
+*.RData
+*.duckdb
+*.parquet
+*.pt
+*.xlsx
+*.pdf
+*.pptx
+out/
+out_placeholder/
+.venv/
