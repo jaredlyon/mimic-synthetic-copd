@@ -1,0 +1,5 @@
+source('/srv/project/R Scripts/diagnose_lab_shape.R')
+a<-shape_stats(rep(c(0,2),10),rep(2,20),2);stopifnot(a$expected_mean==2,abs(a$expected_sd-2)<1e-12,abs(a$expected_zero-.25)<1e-12,directions(a)['mean_high'])
+b<-shape_stats(1:10,rep(2,10),2);stopifnot(!b$eligible,all(is.na(b[-1])),!directions(b)['mean_high'])
+d<-data.frame(copd_public=rep(c('No','Yes'),each=24),n_encounters=rep(c(0,4),24),n_labs=rep(c(1,3),24));g<-shape_groups(d,rep(2,48),2,list(No=4,Yes=4));stopifnot(all(g$eligible),all(g$observed_mean[g$stratum=='high']==3),all(g$observed_mean[g$stratum=='lower']==1))
+cat('PASS: mixture moments, probability at zero, direction thresholds, strata and suppression.\n')

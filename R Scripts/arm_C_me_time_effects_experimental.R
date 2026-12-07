@@ -1,4 +1,5 @@
 ################################################################################
+# Experimental fixed mean: elapsed years and COPD-by-years where estimable.
 # ARM C-ME: PATIENT INTERCEPT + CONTINUOUS-TIME OU(S) + MEASUREMENT NUGGET
 # Per-lab Box-Cox (positive) / Yeo-Johnson transforms and standardized responses.
 # Tiers: ML two-timescale ou2 when earned, otherwise REML ou -> ri -> Arm A (a).
@@ -23,7 +24,7 @@ arg <- function(i, env, default) if (length(args) >= i && nzchar(args[[i]])) arg
 EVENT_FILE <- arg(1, "EVENT_FILE", "03_internal_analytic_dataset.csv")
 PATIENT_FILE <- arg(2, "PATIENT_FILE", "02_patient_summary_baseline.csv")
 ARM_A_DIR <- if (length(args) >= 3) args[[3]] else Sys.getenv("ARM_A_DIR", "synthetic_arm_A_outputs")
-OUTPUT_DIR <- arg(4, "OUTPUT_DIR", "synthetic_arm_Cme_outputs")
+OUTPUT_DIR <- arg(4, "OUTPUT_DIR", "synthetic_arm_Cme_time_outputs")
 SEED <- as.integer(Sys.getenv("SEED", "20260507"))
 MIN_PATIENTS <- as.integer(Sys.getenv("MIN_PATIENTS", "11"))
 FIT_ONLY <- Sys.getenv("FIT_ONLY", "0") == "1"
@@ -38,11 +39,31 @@ source(file.path(self_dir, "arm_C_shared.R"))
 COV <- c("copd_public", "age_group_k5", "gender_public")
 prep_cov <- function(df) df %>% mutate(copd_public = yes_no(copd_public), age_group_k5 = clean_chr(age_group_k5), gender_public = clean_chr(gender_public))
 design <- function(df, lv, fixed_terms) {
-  for (v in fixed_terms) {
+  for (v in intersect(COV, fixed_terms)) {
     x <- as.character(df[[v]]); x[!x %in% lv[[v]]] <- lv[[v]][1]
     df[[v]] <- factor(x, levels = lv[[v]])
   }
   model.matrix(reformulate(if (length(fixed_terms)) fixed_terms else "1"), df)
+}
+
+# Keep the original categorical mean; add only identifiable time terms.
+time_terms <- function(df, lv, base) {
+  terms <- base
+  candidates <- c("yrs", if ("copd_public" %in% base) "copd_public:yrs")
+  for (term in candidates) {
+    trial <- c(terms, term)
+    X <- design(df, lv, trial)
+    if (all(is.finite(X)) && qr(X)$rank == ncol(X)) terms <- trial
+  }
+  terms
+}
+
+event_mean <- function(patients, sid, hours, levels, terms, beta) {
+  nd <- patients[sid, COV, drop = FALSE]
+  nd$yrs <- hours / 8766
+  X <- design(nd, levels, terms)
+  stopifnot(identical(colnames(X), names(beta)))
+  drop(X %*% beta)
 }
 
 # Match nlme's named unconstrained parameters, never assume a vector position.
@@ -79,6 +100,7 @@ fit_lab <- function(k, items, ev, pt, lv) {
   y <- forward(d$valuenum, fields$transform, fields$lambda)
   d$y <- (y - fields$tmu) / fields$tsd
   d$pid <- as.character(d$public_patient_id)
+  d$yrs <- d$hours / 8766  # Same-time measurements share the same mean.
   # nlme corExp rejects zero distances; same-time replicate draws get 1-second offsets so they inform the nugget.
   d$hours <- d$hours + (ave(d$hours, d$pid, d$hours, FUN = seq_along) - 1) / 3600
   d <- d %>% left_join(pt %>% select(public_patient_id, all_of(COV)), by = "public_patient_id")
@@ -93,6 +115,7 @@ fit_lab <- function(k, items, ev, pt, lv) {
     fields$fixed_levels[[v]] <- lv[[v]][lv[[v]] %in% fd[[v]]]
     fd[[v]] <- factor(fd[[v]], levels = fields$fixed_levels[[v]])
   }
+  fields$fixed_terms <- time_terms(fd, fields$fixed_levels, fields$fixed_terms)
   fixed <- reformulate(if (length(fields$fixed_terms)) fields$fixed_terms else "1", response = "y")
   ctrl <- nlme::lmeControl(maxIter = 200, msMaxIter = 200, returnObject = FALSE)
   fit <- function(ou, method = "REML") tryCatch(suppressWarnings(nlme::lme(fixed, data = fd, random = ~ 1 | pid,
@@ -308,7 +331,7 @@ main <- function() {
   if (nzchar(FIT_FILE)) {
     message("Loading fit parameters")
     saved <- readRDS(FIT_FILE)
-    if (!identical(saved$version, "Cme-2")) stop("Incompatible fit")
+    if (!identical(saved$version, "Cme-2-time-1")) stop("Incompatible fit")
     items <- saved$items; lv <- saved$levels; COV <<- saved$covariates
   } else {
     message("Fitting lab models")
@@ -335,7 +358,7 @@ main <- function() {
     for (name in c("beta", "vcov_beta", "apvar_pars", "apvar", "theta", "theta_cov", "fixed_terms", "fixed_levels")) items[[name]] <- lapply(fits, function(x) x$params[[name]])
     items$gq <- lapply(match(items$itemid, gm$keys), function(q) if (is.na(q)) NULL else gm$Q[q, ])
     corr <- category_correlations(items, fits)
-    saved <- list(items = items, cat_corr = corr, levels = lv, covariates = COV, gap_pooled = gm$pooled, version = "Cme-2")
+    saved <- list(items = items, cat_corr = corr, levels = lv, covariates = COV, gap_pooled = gm$pooled, version = "Cme-2-time-1")
     saveRDS(saved, file.path(OUTPUT_DIR, "fit_params_Cme.rds"))
     message("fit_params_Cme.rds")
   }
@@ -373,8 +396,7 @@ main <- function() {
     Q <- if (is.null(it$gq[[1]])) matrix(numeric(), nrow = 0L, ncol = length(GAP_PROBS)) else matrix(it$gq[[1]], nrow = 1L)
     hours <- draw_hours(sid, rep(if (nrow(Q)) 1L else NA_integer_, length(sid)), Q, saved$gap_pooled)
     gap <- c(0, diff(hours)); gap[first] <- 0
-    X <- design(syn_pat, it$fixed_levels[[1]], it$fixed_terms[[1]])
-    mu <- as.vector(X[, names(par$beta), drop = FALSE] %*% par$beta)
+    mu <- event_mean(syn_pat, sid, hours, it$fixed_levels[[1]], it$fixed_terms[[1]], par$beta)
     b <- effects[[it$category]][sid, it$itemid]
     u <- numeric(length(ix))
     if (it$tier == "ou2") {
@@ -398,7 +420,7 @@ main <- function() {
       }
       eps <- rnorm(length(ix), sd = par$sigma * sqrt(par$nugget))
     } else eps <- rnorm(length(ix), sd = par$sigma)
-    syn$valuenum[ix] <- to_raw(mu[sid] + b + u + eps, it)
+    syn$valuenum[ix] <- to_raw(mu + b + u + eps, it)
     syn$hours_since_series_start[ix] <- hours
     modeled_rows <- c(modeled_rows, ix)
   }

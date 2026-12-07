@@ -9,7 +9,7 @@
 #   We do NOT simulate variables independently. Instead, we simulate a full
 #   patient profile in clinically meaningful order:
 #
-#     demographics -> insurance/context -> COPD -> death -> utilization -> labs
+#     demographics -> insurance/context -> COPD -> encounters -> death -> labs
 #
 #   This preserves associations better than univariate sampling.
 #
@@ -92,7 +92,7 @@ if (!file.exists(INPUT_EVENT_FILE)) stop("INPUT_EVENT_FILE not found: ", INPUT_E
 
 required_packages <- c(
   "dplyr", "tidyr", "readr", "tibble", "stringr", "purrr",
-  "MASS", "nnet", "pROC"
+  "MASS", "nnet", "pROC", "pscl"
 )
 
 install_if_missing <- function(pkgs) {
@@ -225,6 +225,42 @@ predict_binary_prob <- function(model, newdata, fallback_prob) {
   ))
   p <- pmin(pmax(as.numeric(p), 0.001), 0.999)
   p
+}
+
+# Experimental encounter hurdle: logit occurrence and zero-truncated NB counts.
+fit_encounter_hurdle <- function(formula, data) {
+  m <- pscl::hurdle(formula, data=data, dist='negbin', zero.dist='binomial', link='logit')
+  stopifnot(isTRUE(m$converged), all(is.finite(coef(m))),
+            all(is.finite(vcov(m))), all(diag(vcov(m))>0),
+            length(m$theta)==1, is.finite(m$theta), m$theta>0)
+  m
+}
+hurdle_parameters <- function(model, newdata) {
+  mu <- as.numeric(predict(model,newdata=newdata,type='count'))
+  p_positive <- 1-as.numeric(predict(model,newdata=newdata,type='prob',at=0:1)[,1])
+  theta <- as.numeric(model$theta)
+  stopifnot(length(mu)==nrow(newdata),length(p_positive)==length(mu),
+            all(is.finite(mu)),all(mu>0),all(is.finite(p_positive)),
+            all(p_positive>=0 & p_positive<=1),is.finite(theta),theta>0)
+  list(mu=mu,p_positive=p_positive,theta=theta)
+}
+draw_hurdle_counts <- function(mu,p_positive,theta) {
+  stopifnot(length(mu)==length(p_positive),all(is.finite(mu)),all(mu>0),
+            all(is.finite(p_positive)),all(p_positive>=0 & p_positive<=1),
+            length(theta)==1,is.finite(theta),theta>0)
+  out <- numeric(length(mu)); positive <- which(runif(length(mu))<p_positive)
+  if(length(positive)) {
+    # Inverse survival form avoids cancellation when NB probability at zero is near 1.
+    log_survival <- pnbinom(0,mu=mu[positive],size=theta,lower.tail=FALSE,log.p=TRUE)
+    out[positive] <- qnbinom(log(runif(length(positive)))+log_survival,
+                            mu=mu[positive],size=theta,lower.tail=FALSE,log.p=TRUE)
+    stopifnot(all(is.finite(out[positive])),all(out[positive]>=1))
+  }
+  stopifnot(all(out==floor(out)),all(out>=0));out
+}
+simulate_encounter_hurdle <- function(model,newdata) {
+  pars <- hurdle_parameters(model,newdata)
+  draw_hurdle_counts(pars$mu,pars$p_positive,pars$theta)
 }
 
 safe_nb_model <- function(formula, data) {
@@ -407,7 +443,7 @@ message("Synthetic patients requested: ", SYNTHETIC_N_PATIENTS)
 # ------------------------ FIT ARM A PATIENT MODELS --------------------------- #
 
 # Sequential order:
-# gender -> age -> race -> insurance -> COPD -> death -> encounters -> labs
+# gender -> age -> race -> insurance -> COPD -> encounters -> death -> labs
 
 gender_sampler <- fit_conditional_sampler(patient_df, "gender_public", predictors = character(0), alpha = LAPLACE_ALPHA)
 age_sampler <- fit_conditional_sampler(patient_df, "age_group_k5", predictors = "gender_public", alpha = LAPLACE_ALPHA)
@@ -434,13 +470,14 @@ death_model <- safe_binary_glm(
   patient_model_df
 )
 
-enc_model <- safe_nb_model(
-  n_encounters ~ copd_binary + death_binary + gender_public + age_group_k5 + race_group_k5 + insurance_group,
+enc_model <- fit_encounter_hurdle(
+  n_encounters ~ copd_binary + gender_public + age_group_k5 + race_group_k5 + insurance_group,
   patient_model_df
 )
 
+# Experimental lab predictor: log1p encounters moderates extrapolation.
 lab_model <- safe_nb_model(
-  n_labs ~ copd_binary + death_binary + n_encounters + gender_public + age_group_k5 + race_group_k5 + insurance_group,
+  n_labs ~ copd_binary + death_binary + log1p(n_encounters) + gender_public + age_group_k5 + race_group_k5 + insurance_group,
   patient_model_df
 )
 
@@ -470,7 +507,7 @@ syn_pat$copd_prob_armA <- p_copd
 pred_pat$copd_binary <- ifelse(syn_pat$copd_public == "Yes", 1, 0)
 
 # Simulate encounters before death because death model can use encounter burden.
-syn_pat$n_encounters <- simulate_nb_from_model(enc_model, pred_pat, patient_model_df$n_encounters)
+syn_pat$n_encounters <- simulate_encounter_hurdle(enc_model, pred_pat)
 pred_pat$n_encounters <- syn_pat$n_encounters
 
 fallback_death <- mean(patient_model_df$death_binary, na.rm = TRUE)

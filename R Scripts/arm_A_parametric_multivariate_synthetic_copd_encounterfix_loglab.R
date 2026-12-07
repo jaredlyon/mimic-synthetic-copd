@@ -9,7 +9,7 @@
 #   We do NOT simulate variables independently. Instead, we simulate a full
 #   patient profile in clinically meaningful order:
 #
-#     demographics -> insurance/context -> COPD -> death -> utilization -> labs
+#     demographics -> insurance/context -> COPD -> encounters -> death -> labs
 #
 #   This preserves associations better than univariate sampling.
 #
@@ -407,7 +407,7 @@ message("Synthetic patients requested: ", SYNTHETIC_N_PATIENTS)
 # ------------------------ FIT ARM A PATIENT MODELS --------------------------- #
 
 # Sequential order:
-# gender -> age -> race -> insurance -> COPD -> death -> encounters -> labs
+# gender -> age -> race -> insurance -> COPD -> encounters -> death -> labs
 
 gender_sampler <- fit_conditional_sampler(patient_df, "gender_public", predictors = character(0), alpha = LAPLACE_ALPHA)
 age_sampler <- fit_conditional_sampler(patient_df, "age_group_k5", predictors = "gender_public", alpha = LAPLACE_ALPHA)
@@ -435,12 +435,13 @@ death_model <- safe_binary_glm(
 )
 
 enc_model <- safe_nb_model(
-  n_encounters ~ copd_binary + death_binary + gender_public + age_group_k5 + race_group_k5 + insurance_group,
+  n_encounters ~ copd_binary + gender_public + age_group_k5 + race_group_k5 + insurance_group,
   patient_model_df
 )
 
+# Experimental lab predictor: log1p encounters moderates extrapolation.
 lab_model <- safe_nb_model(
-  n_labs ~ copd_binary + death_binary + n_encounters + gender_public + age_group_k5 + race_group_k5 + insurance_group,
+  n_labs ~ copd_binary + death_binary + log1p(n_encounters) + gender_public + age_group_k5 + race_group_k5 + insurance_group,
   patient_model_df
 )
 

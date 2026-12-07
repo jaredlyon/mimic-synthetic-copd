@@ -1,0 +1,17 @@
+source('/srv/project/R Scripts/diagnose_encounter_targeted.R')
+set.seed(321)
+mu<-rep(c(1,4,12),each=200000);theta<-2
+x<-rnbinom(length(mu),mu=mu,size=theta);a<-nb_moments(mu,theta)
+stopifnot(abs(mean(x)-a['mean'])<.05,abs(sd(x)-a['sd'])<.1,abs(mean(x==0)-a['zero_fraction'])<.003)
+stopifnot(abs(nb_moments(rep(3,20),2)['zero_fraction']-dnbinom(0,mu=3,size=2))<1e-12)
+stopifnot(identical(nb_moments(c(0,0),2),nb_moments(c(.01,.01),2)))
+p<-profile(data.frame(copd_public=rep('No',10),n_encounters=rep(1,10)),rep(1,10),2)
+stopifnot(all(p$suppressed),all(is.na(p$observed)),all(is.na(p$expected)))
+stopifnot(identical(classify_warning(c('glm.fit: fitted probabilities numerically 0 or 1 occurred','glm.fit: algorithm did not converge','anything else')),c('boundary_probability','nonconvergence','other')))
+source('/srv/project/R Scripts/test_encounter_diagnostic.R')
+cat('PASS: NB mixture moments, zero formula, floor, suppression, warning classification and prior invented-data regression tests.\n')
+
+e<-new.env();path<-file.path(root,"arm_A_parametric_multivariate_synthetic_copd_encounterfix.R")
+for(nm in c("clean_chr","make_age_group_k5","normalize_yes_no","safe_nb_model","predict_count_mu"))extract_assignment(path,nm,e)
+stopifnot(all(vapply(ls(e),function(nm)is.function(e[[nm]]),logical(1))))
+cat("PASS: actual generator helper extraction excludes later redefinitions.\n")

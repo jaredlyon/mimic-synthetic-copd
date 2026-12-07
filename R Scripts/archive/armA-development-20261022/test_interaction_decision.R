@@ -1,0 +1,7 @@
+source('/srv/project/R Scripts/audit_interaction_decision.R')
+x<-data.frame(term=c('a','b'),estimate_source=c(1,-1),estimate_synthetic=c(1,-1),std_error_source=c(.5,.5),std_error_synthetic=c(.5,.5),p_value_source=c(.04,.06),p_value_synthetic=c(.04,.06))
+z<-term_metrics(x);stopifnot(all(z$standardized_error==0),all(z$overlap==1),all(z$joint_agreement))
+x$estimate_synthetic[1]<-5;x$p_value_synthetic[2]<-.04;z<-term_metrics(x);stopifnot(z$standardized_error[1]==8,z$overlap[1]==0,!z$joint_agreement[2])
+x$arm<-'a';x$seed<-1;validate_terms(x)
+b<-x;b$arm<-'b';validate_terms(rbind(x,b));b$term[1]<-'c';stopifnot(inherits(try(validate_terms(rbind(x,b)),silent=TRUE),'try-error'),inherits(try(validate_terms(rbind(x,x)),silent=TRUE),'try-error'))
+cat('PASS: interval overlap, standardized error, joint agreement, term alignment and duplicate rejection.\n')

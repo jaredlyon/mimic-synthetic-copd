@@ -1,0 +1,6 @@
+source('/srv/project/R Scripts/trace_integer_warning.R')
+a<-new.env();w<-trace_eval(c('set.seed(19)','x <- runif(10)','bad <- as.integer(1e20)'),a)
+b<-new.env();eval(parse(text='set.seed(19);x<-runif(10)'),b)
+stopifnot(identical(a$x,b$x),nrow(w)==1,w$message=='NAs introduced by coercion to integer range',is.na(a$bad))
+g<-data.frame(n_encounters=0:2,n_labs=1:3,n_rows_patient=1:3);stopifnot(count_ok(g));g$n_labs[1]<-NA;stopifnot(!count_ok(g))
+cat('PASS: invented overflow attribution, missing-count detection and RNG preservation.\n')

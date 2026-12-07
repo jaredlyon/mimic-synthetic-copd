@@ -1,0 +1,6 @@
+source('/srv/project/R Scripts/diagnose_lab_extrapolation.R')
+set.seed(15);d<-data.frame(n_encounters=rep(0:5,100));d$n_labs<-rpois(nrow(d),exp(1+.3*d$n_encounters));m<-glm(n_labs~n_encounters,data=d,family=poisson())
+a<-check_link(m,data.frame(n_encounters=c(3,10)),5);stopifnot(a$identity,all(is.finite(a$cf_mu)))
+set.seed(19);rng<-.Random.seed;raw<-rnbinom(100,mu=1e12,size=5);assign('.Random.seed',rng,envir=.GlobalEnv);again<-rnbinom(100,mu=1e12,size=5)
+stopifnot(identical(raw,again),all(is.na(suppressWarnings(as.integer(round(raw))))),all(raw>.Machine$integer.max))
+cat('PASS: invented extrapolation link identity, RNG reconstruction and integer overflow.\n')

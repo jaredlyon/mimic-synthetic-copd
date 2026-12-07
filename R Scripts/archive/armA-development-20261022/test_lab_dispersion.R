@@ -1,0 +1,11 @@
+source('/srv/project/R Scripts/compare_lab_dispersion.R')
+set.seed(41);n<-2400;d<-data.frame(copd_public=rep(c('No','Yes'),each=n/2),n_encounters=rpois(n,4),death_binary=rbinom(n,1,.1),gender_public=factor(sample(c('F','M'),n,TRUE)),age_group_k5=factor(sample(c('A','B'),n,TRUE)),race_group_k5=factor(sample(c('A','B'),n,TRUE)),insurance_group=factor(sample(c('A','B'),n,TRUE)));d$copd_binary<-as.integer(d$copd_public=='Yes');d$n_labs<-rnbinom(n,mu=exp(1+.7*log1p(d$n_encounters)),size=exp(.3+.8*log1p(d$n_encounters)))
+f<-fold_ids(d$copd_public,55);tr<-d[f!=1,];te<-d[f==1,]
+a<-fit_disp(~1,tr,te);b<-fit_disp(~log1p(n_encounters),tr,te);stopifnot(a$valid,b$valid,diff(range(a$theta))<1e-12,diff(range(b$theta))>1e-3)
+m<-glmmTMB::glmmTMB(curve_formulas()$additive,dispformula=~log1p(n_encounters),data=tr,family=glmmTMB::nbinom2())
+D<-model.matrix(~log1p(n_encounters),te);stopifnot(max(abs(log(b$theta)-as.numeric(D%*%glmmTMB::fixef(m)$disp)))<1e-7)
+c<-fit_curve(curve_formulas()$additive,tr,te);stopifnot(c$valid,max(abs(a$mu-c$mu)/c$mu)<.01)
+sh<-shape_cv(d,rep(2,n),rep(c(2,4),length.out=n),list(No=4,Yes=4));stopifnot(all(sh$eligible),all(is.finite(sh$sd_error)))
+te$n_encounters<-te$n_encounters+100;stopifnot(fit_disp(~log1p(n_encounters),tr,te)$valid)
+bad<-tr;bad$n_labs[1]<-NA;stopifnot(!fit_disp(~1,bad,te)$valid)
+cat('PASS: dispersion prediction link, row-specific theta, constant MASS parity, finite extrapolation and incomplete-data rejection.\n')
